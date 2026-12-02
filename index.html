@@ -308,7 +308,11 @@ let toastTimer=null;
 function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2400);}
 
 /* ---------- storage: this device only (browser localStorage) ---------- */
-const COLS=['daily','labs','measures','workouts','scans','profile','cardio','programs','meds'];
+const COLS=['daily','labs','measures','workouts','scans','profile','cardio','programs','meds','events'];
+function evList(){return Object.keys(S.events||{}).map(id=>Object.assign({id:id},S.events[id])).filter(e=>e&&e.start).sort((a,b)=>a.start<b.start?-1:(a.start>b.start?1:0));}
+const EV_KINDS=[['trip','Trip or travel'],['course','Hormone course'],['bleed','Bleed began'],['illness','Illness'],['other','Other']];
+const EV_COLOR={trip:'var(--tide)',course:'var(--saffron)',bleed:'var(--heather)',illness:'var(--moss)',other:'var(--tide)'};
+function evRange(e){return e.end&&e.end!==e.start?fmtShort(e.start)+' to '+fmtShort(e.end):fmtShort(e.start);}
 const S={};COLS.forEach(c=>{S[c]={};});
 const LS_KEY='recovery.v1';
 let storageOK=true;
@@ -456,6 +460,8 @@ function lineChart(o){
   const X=t=>L+(t-x0)/(x1-x0)*(W-L-R),Y=v=>T+(1-(v-y0)/(y1-y0))*(H-T-B);
   let svg='<svg class="chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="'+esc(o.label)+'">';
   if(o.band){const a=Math.max(o.band.from,y0),b=Math.min(o.band.to,y1);if(b>a)svg+='<rect x="'+L+'" y="'+Y(b)+'" width="'+(W-L-R)+'" height="'+(Y(a)-Y(b))+'" style="fill:var(--band)"/><text x="'+(L+4)+'" y="'+(Y(b)+11)+'">'+esc(o.band.label)+'</text>';}
+  const evShown=[];
+  if(o.events){evList().forEach(e=>{const t0=parseD(e.start).getTime(),t1=parseD(e.end||e.start).getTime()+86400000;if(t1<x0||t0>x1)return;evShown.push(e);const xa=X(Math.max(t0,x0)),xb=X(Math.min(t1,x1));svg+='<rect x="'+xa.toFixed(1)+'" y="'+T+'" width="'+Math.max(3,xb-xa).toFixed(1)+'" height="'+(H-T-B)+'" style="fill:'+(EV_COLOR[e.kind]||EV_COLOR.other)+';opacity:.2"><title>'+esc(e.label+' ('+evRange(e)+')')+'</title></rect>';});}
   niceTicks(y0,y1,4).forEach(t=>{if(t<y0-1e-9||t>y1+1e-9)return;svg+='<line class="grid" x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(t)+'" y2="'+Y(t)+'"/><text x="'+(L-6)+'" y="'+(Y(t)+3)+'" text-anchor="end">'+(+t.toFixed(2))+'</text>';});
   if(o.guide&&o.guide.v>=y0&&o.guide.v<=y1)svg+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(o.guide.v)+'" y2="'+Y(o.guide.v)+'" style="stroke:var(--saffron)" stroke-width="1.2" stroke-dasharray="4 4"/><text x="'+(W-R)+'" y="'+(Y(o.guide.v)-4)+'" text-anchor="end">'+esc(o.guide.label)+'</text>';
   const dset=Array.from(new Set(all.map(p=>p.d))).sort();
@@ -478,7 +484,8 @@ function lineChart(o){
   });
   svg+='</svg>';
   const legend=o.series.length>1||o.legend?'<div class="legend">'+o.series.map(s=>'<span><i style="background:'+s.color+'"></i>'+esc(s.name)+'</span>').join('')+'</div>':'';
-  return '<div class="chartwrap">'+svg+legend+'<div class="tip" aria-live="polite">Tap a point for its value.</div></div>';
+  const evLeg=evShown.length?'<div class="legend">'+evShown.map(e=>'<span><i style="background:'+(EV_COLOR[e.kind]||EV_COLOR.other)+';opacity:.55"></i>'+esc(e.label+' · '+evRange(e))+'</span>').join('')+'</div>':'';
+  return '<div class="chartwrap">'+svg+legend+evLeg+'<div class="tip" aria-live="polite">Tap a point for its value.</div></div>';
 }
 document.addEventListener('click',function(e){
   const pt=e.target.closest&&e.target.closest('[data-tip]');
@@ -806,11 +813,62 @@ function makeMeds(){
     }
   };
 }
-function makeRecords(){
-  const meds=makeMeds(),labs=makeLabs();
+function makeEvents(){
+  let root,editing=null,delArmed=false,delTimer=null;
+  function listHTML(){
+    const ev=evList().slice().reverse();
+    if(!ev.length)return '<div class="empty">No events yet. Add trips, hormone courses or illnesses so charts and your doctor summary show them.</div>';
+    return '<ul class="list">'+ev.map(e=>'<li><div class="l"><b>'+esc(e.label)+'</b><small>'+esc((EV_KINDS.find(k=>k[0]===e.kind)||['','Event'])[1]+' · '+evRange(e)+(e.notes?' · '+e.notes:''))+'</small></div><div class="acts"><button type="button" class="linkbtn" data-evedit="'+esc(e.id)+'">Edit</button></div></li>').join('')+'</ul>';
+  }
+  function editorHTML(){
+    if(!editing)return '';
+    const m=editing;
+    return '<div class="card acc-heather" id="evEditor"><h2>'+(m.id?'Edit':'Add')+' event</h2>'+
+      '<div class="field"><label for="ev-label">What happened</label><input id="ev-label" type="text" autocomplete="off" value="'+esc(m.label||'')+'" placeholder="For example: Trip to Japan"></div>'+
+      '<div class="field"><label for="ev-kind">Type</label><select id="ev-kind">'+EV_KINDS.map(k=>'<option value="'+k[0]+'"'+(k[0]===(m.kind||'trip')?' selected':'')+'>'+esc(k[1])+'</option>').join('')+'</select></div>'+
+      '<div class="row"><div class="field"><label for="ev-start">Start</label><input id="ev-start" type="date" value="'+esc(m.start||'')+'"></div>'+
+      '<div class="field"><label for="ev-end">End<span class="unit">optional</span></label><input id="ev-end" type="date" value="'+esc(m.end||'')+'"></div></div>'+
+      '<div class="field"><label for="ev-notes">Notes<span class="unit">optional</span></label><textarea id="ev-notes" rows="2" placeholder="Anything a doctor should know">'+esc(m.notes||'')+'</textarea></div>'+
+      '<div class="savebar" style="position:static;padding:4px 0 0"><button type="button" class="btn btn-primary" id="evSave">Save</button><button type="button" class="btn btn-quiet" id="evCancel">Cancel</button>'+(m.id?'<button type="button" class="btn btn-danger" id="evDel">Delete</button>':'')+'</div></div>';
+  }
+  function open(m){editing=Object.assign({},m||{});const h=$('#evEditorHost',root);h.innerHTML=editorHTML();h.scrollIntoView({behavior:'smooth',block:'start'});const f=$('#ev-label',root);if(f)f.focus();}
+  function close(){editing=null;const h=$('#evEditorHost',root);if(h)h.innerHTML='';}
   return {
-    mount(r){const a=document.createElement('div'),b=document.createElement('div');r.appendChild(a);r.appendChild(b);meds.mount(a);labs.mount(b);},
-    update(c){meds.update(c);labs.update(c);}
+    mount(r){
+      root=r;
+      root.innerHTML='<div class="card acc-tide"><h2>Events and courses</h2><div id="evList">'+listHTML()+'</div><button type="button" class="btn btn-quiet" id="evAdd" style="margin-top:12px">Add trip, course or illness</button>'+
+        '<p class="note" style="margin-top:10px">These appear as shaded bands on the temperature and sleep charts, and in the doctor summary.</p></div><div id="evEditorHost"></div>';
+      root.addEventListener('click',async function(ev){
+        const t=ev.target;
+        if(t.id==='evAdd'){open({kind:'trip'});return;}
+        const ed=t.closest('[data-evedit]');if(ed){open(Object.assign({id:ed.dataset.evedit},S.events[ed.dataset.evedit]));return;}
+        if(t.id==='evCancel'){close();return;}
+        if(t.id==='evDel'){
+          if(!delArmed){delArmed=true;t.textContent='Tap again to delete';clearTimeout(delTimer);delTimer=setTimeout(()=>{delArmed=false;t.textContent='Delete';},4000);return;}
+          delArmed=false;
+          try{await remove('events',editing.id);close();toast('Deleted');}catch(e){toast('Couldn’t delete that.');}
+          return;
+        }
+        if(t.id==='evSave'){
+          const v=id=>$('#'+id,root).value;
+          const label=v('ev-label').trim(),start=v('ev-start')||'',end=v('ev-end')||'';
+          if(!label){toast('Add a short description first.');return;}
+          if(!start){toast('Add a start date.');return;}
+          if(end&&end<start){toast('The end date is before the start date.');return;}
+          const id=editing.id||('e-'+Date.now().toString(36));
+          try{await put('events',id,{label:label,kind:v('ev-kind'),start:start,end:end,notes:v('ev-notes').trim(),ts:Date.now()});close();toast('Saved');}
+          catch(e){console.warn(e);toast('Couldn’t save on this device.');}
+        }
+      });
+    },
+    update(c){if(c==='events'||c==='*'){const l=$('#evList',root);if(l)l.innerHTML=listHTML();}}
+  };
+}
+function makeRecords(){
+  const meds=makeMeds(),labs=makeLabs(),evs=makeEvents();
+  return {
+    mount(r){const a=document.createElement('div'),e=document.createElement('div'),b=document.createElement('div');r.appendChild(a);r.appendChild(e);r.appendChild(b);meds.mount(a);evs.mount(e);labs.mount(b);},
+    update(c){meds.update(c);evs.update(c);labs.update(c);}
   };
 }
 
@@ -1348,8 +1406,8 @@ function makeTrends(){
   function chartsHTML(){
     const D=Object.keys(S.daily).sort().filter(inPeriod).map(k=>Object.assign({},S.daily[k],{date:k}));
     const pts=key=>D.filter(e=>e[key]!=null).map(e=>({d:e.date,v:e[key]}));
-    const bbt=lineChart({label:'Basal body temperature over time',series:[{name:'BBT',color:'var(--heather)',pts:pts('bbt')}],unit:'°C',empty:'Log your temperature on the Today tab and the trend appears here.'});
-    const sleep=lineChart({label:'Hours slept over time',series:[{name:'Sleep',color:'var(--tide)',pts:pts('sleep')}],unit:'h',yMin:4,yMax:10,guide:{v:7,label:'7 h'},empty:'Hours slept will chart here.'});
+    const bbt=lineChart({label:'Basal body temperature over time',series:[{name:'BBT',color:'var(--heather)',pts:pts('bbt')}],unit:'°C',events:true,empty:'Log your temperature on the Today tab and the trend appears here.'});
+    const sleep=lineChart({label:'Hours slept over time',series:[{name:'Sleep',color:'var(--tide)',pts:pts('sleep')}],unit:'h',yMin:4,yMax:10,guide:{v:7,label:'7 h'},events:true,empty:'Hours slept will chart here.'});
     const sm=lineChart({label:'Stress and mood over time',series:[{name:'Stress',color:'var(--saffron)',pts:pts('stress')},{name:'Mood',color:'var(--moss)',pts:pts('mood')}],yMin:1,yMax:5,empty:'Stress and mood will chart here.'});
     return '<div class="card"><h2>Basal body temperature</h2>'+bbt+'<p class="note">One reading shifts a lot. Look at the direction over weeks.</p></div>'+
       '<div class="card"><h2>Sleep</h2>'+sleep+'</div>'+
@@ -1718,6 +1776,11 @@ function makeSummary(){
     if(p.meds)h+='<p class="pre" style="margin-top:6px">'+nl(p.meds)+'</p>';
     return h+'</section>';
   }
+  function eventsSection(){
+    const cut=addDays(today(),-365),ev=evList().filter(e=>(e.end||e.start)>=cut);
+    if(!ev.length)return '';
+    return '<section><h2>Recent events and treatment courses</h2><ul>'+ev.map(e=>'<li><b>'+esc(evRange(e)+':')+'</b> '+esc(e.label)+(e.notes?' <span class="meta">'+esc(e.notes)+'</span>':'')+'</li>').join('')+'</ul></section>';
+  }
   function bleedSection(){
     const eps=bleedEpisodes(),ls=lastSpontaneous();
     let h='<section><h2>Bleeding logged</h2>';
@@ -1732,6 +1795,7 @@ function makeSummary(){
     if(p.chief)h+='<section><h2>Chief concern</h2><p class="pre">'+nl(p.chief)+'</p></section>';
     if(p.background)h+='<section><h2>History</h2><p class="pre">'+nl(p.background)+'</p></section>';
     h+=medsSection(p);
+    h+=eventsSection();
     const lds=Object.keys(S.labs).sort(),shown=lds.slice(-8);
     if(lds.length){
       const rows=LAB_FIELDS.filter(f=>shown.some(d=>S.labs[d][f.k]!=null));
@@ -1746,8 +1810,8 @@ function makeSummary(){
     if(sds.length)h+='<section><h2>Pelvic ultrasound</h2><ul>'+sds.map(d=>{const c=S.scans[d];return '<li><b>'+esc(fmtMon(d))+':</b> '+[c.endo!=null?'endometrium '+c.endo+' mm':'',c.rov!=null?'right ovary '+c.rov+' mL':'',c.lov!=null?'left ovary '+c.lov+' mL':''].filter(Boolean).join(', ')+(c.note?'. '+esc(c.note):'')+'</li>';}).join('')+'</ul></section>';
     h+='<section><h2>Self-logged check-ins, last '+days+' days</h2><p class="meta">'+D.length+' check-in'+(D.length===1?'':'s')+' in this period.</p>'+statsTable(D);
     const bb=D.filter(e=>e.bbt!=null).map(e=>({d:e.date,v:e.bbt})),sl=D.filter(e=>e.sleep!=null).map(e=>({d:e.date,v:e.sleep}));
-    if(bb.length)h+=lineChart({label:'Basal body temperature',series:[{name:'BBT',color:'var(--heather)',pts:bb}],unit:'°C',h:150});
-    if(sl.length)h+=lineChart({label:'Hours slept',series:[{name:'Sleep',color:'var(--tide)',pts:sl}],unit:'h',yMin:4,yMax:10,guide:{v:7,label:'7 h'},h:150});
+    if(bb.length)h+=lineChart({label:'Basal body temperature',series:[{name:'BBT',color:'var(--heather)',pts:bb}],unit:'°C',events:true,h:150});
+    if(sl.length)h+=lineChart({label:'Hours slept',series:[{name:'Sleep',color:'var(--tide)',pts:sl}],unit:'h',yMin:4,yMax:10,guide:{v:7,label:'7 h'},events:true,h:150});
     if(inc.watch){
       const hv=D.filter(e=>e.hrv!=null).map(e=>({d:e.date,v:e.hrv})),sc=D.filter(e=>e.sleepScore!=null).map(e=>({d:e.date,v:e.sleepScore}));
       if(sc.length)h+=lineChart({label:'Sleep score',series:[{name:'Sleep score (watch)',color:'var(--tide)',pts:sc}],unit:'',yMin:0,yMax:100,h:150});
@@ -1826,7 +1890,7 @@ function makeSummary(){
     },
     update(c){
       if(c==='profile')return;
-      if(c==='*'||c==='daily'||c==='labs'||c==='scans'||c==='measures'||c==='workouts'||c==='cardio'||c==='meds')refreshSheet();
+      if(c==='*'||c==='daily'||c==='labs'||c==='scans'||c==='measures'||c==='workouts'||c==='cardio'||c==='meds'||c==='events')refreshSheet();
     }
   };
 }
